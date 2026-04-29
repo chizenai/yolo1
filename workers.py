@@ -11,6 +11,7 @@ class BaseWorker(QThread):
     finished_signal = pyqtSignal(bool, str)
     error_signal = pyqtSignal(str, str)
     log_signal = pyqtSignal(str)
+    result_signal = pyqtSignal(object)
 
     def __init__(self):
         super().__init__()
@@ -97,6 +98,7 @@ class FileScannerWorker(BaseWorker):
                 progress = int((index + 1) / total_files * 100)
                 self.progress_signal.emit(index + 1, total_files, f"扫描中: {file_path[:50]}...")
 
+            self.result_signal.emit(scanned_files)
             self.finished_signal.emit(True, f"扫描完成，共 {len(scanned_files)} 个文件")
         except Exception as e:
             self.error_signal.emit("Scan Error", str(e))
@@ -109,6 +111,7 @@ class HashCalculatorWorker(BaseWorker):
         self.files = files
         self.calculate_md5 = calculate_md5
         self.calculate_sha256 = calculate_sha256
+        self._results = []
 
     def run(self):
         try:
@@ -126,6 +129,13 @@ class HashCalculatorWorker(BaseWorker):
                 
                 hash_md5 = None
                 hash_sha256 = None
+                file_size = 0
+                file_name = Path(file_path).name
+
+                try:
+                    file_size = os.path.getsize(file_path)
+                except:
+                    pass
 
                 if self.calculate_md5:
                     hash_md5 = self.calculate_file_hash(file_path, 'md5')
@@ -134,16 +144,21 @@ class HashCalculatorWorker(BaseWorker):
                     hash_sha256 = self.calculate_file_hash(file_path, 'sha256')
 
                 if hash_md5 or hash_sha256:
-                    results.append({
+                    result = {
                         'file_path': file_path,
+                        'file_name': file_name,
+                        'file_size': file_size,
                         'hash_md5': hash_md5,
                         'hash_sha256': hash_sha256
-                    })
+                    }
+                    results.append(result)
 
                 progress = int((index + 1) / total_files * 100)
                 self.progress_signal.emit(index + 1, total_files, 
-                                         f"计算哈希: {Path(file_path).name[:40]}...")
+                                         f"计算哈希: {file_name[:40]}...")
 
+            self._results = results
+            self.result_signal.emit(results)
             self.finished_signal.emit(True, f"哈希计算完成，共处理 {len(results)} 个文件")
         except Exception as e:
             self.error_signal.emit("Hash Calculation Error", str(e))
@@ -157,6 +172,7 @@ class FileOrganizerWorker(BaseWorker):
         self.target_folder = target_folder
         self.organize_by = organize_by
         self.dry_run = dry_run
+        self._results = []
 
     def run(self):
         try:
@@ -175,6 +191,7 @@ class FileOrganizerWorker(BaseWorker):
 
             organized_count = 0
             errors = []
+            results = []
 
             for index, file_path in enumerate(files):
                 if not self._is_running:
@@ -189,30 +206,66 @@ class FileOrganizerWorker(BaseWorker):
                     target_path = os.path.join(self.target_folder, target_subfolder, 
                                               Path(file_path).name)
                     
-                    if not self.dry_run:
-                        target_dir = os.path.dirname(target_path)
-                        os.makedirs(target_dir, exist_ok=True)
-                        
-                        if os.path.exists(target_path):
-                            base, ext = os.path.splitext(target_path)
-                            counter = 1
-                            while os.path.exists(target_path):
-                                target_path = f"{base}_{counter}{ext}"
-                                counter += 1
-                        
-                        shutil.move(file_path, target_path)
+                    actual_target = target_path
+                    status = "成功"
                     
-                    organized_count += 1
-                    self.log_signal.emit(f"{'预览: ' if self.dry_run else ''}{file_path} -> {target_path}")
+                    if not self.dry_run:
+                        try:
+                            target_dir = os.path.dirname(target_path)
+                            os.makedirs(target_dir, exist_ok=True)
+                            
+                            if os.path.exists(target_path):
+                                base, ext = os.path.splitext(target_path)
+                                counter = 1
+                                while os.path.exists(target_path):
+                                    target_path = f"{base}_{counter}{ext}"
+                                    counter += 1
+                                actual_target = target_path
+                            
+                            shutil.move(file_path, target_path)
+                        except PermissionError as pe:
+                            status = f"权限被拒绝: {str(pe)}"
+                            errors.append(f"{file_path}: 权限被拒绝")
+                            self.error_signal.emit("Organize Error", f"权限被拒绝: {file_path}")
+                        except OSError as oe:
+                            status = f"系统错误: {str(oe)}"
+                            errors.append(f"{file_path}: {str(oe)}")
+                            self.error_signal.emit("Organize Error", f"系统错误: {file_path}, {str(oe)}")
+                        except Exception as e:
+                            status = f"错误: {str(e)}"
+                            errors.append(f"{file_path}: {str(e)}")
+                            self.error_signal.emit("Organize Error", f"整理文件失败: {file_path}, {str(e)}")
+                    else:
+                        status = "预览"
+                    
+                    if status == "成功" or status == "预览":
+                        organized_count += 1
+                    
+                    results.append({
+                        'source': file_path,
+                        'target': actual_target,
+                        'status': status
+                    })
+                    
+                    if status == "成功" or status == "预览":
+                        self.log_signal.emit(f"{'预览: ' if self.dry_run else ''}{file_path} -> {actual_target}")
 
                 except Exception as e:
                     errors.append(f"{file_path}: {str(e)}")
                     self.error_signal.emit("Organize Error", f"整理文件失败: {file_path}, 错误: {str(e)}")
+                    results.append({
+                        'source': file_path,
+                        'target': '',
+                        'status': f"错误: {str(e)}"
+                    })
 
                 progress = int((index + 1) / total_files * 100)
                 self.progress_signal.emit(index + 1, total_files, 
                                          f"整理中: {Path(file_path).name[:40]}...")
 
+            self._results = results
+            self.result_signal.emit(results)
+            
             if errors:
                 self.log_signal.emit(f"整理完成，成功 {organized_count} 个文件，失败 {len(errors)} 个")
             else:
@@ -269,6 +322,7 @@ class DuplicateFinderWorker(BaseWorker):
     def __init__(self, files):
         super().__init__()
         self.files = files
+        self._results = []
 
     def run(self):
         try:
@@ -323,10 +377,12 @@ class DuplicateFinderWorker(BaseWorker):
                             'files': dup_paths
                         })
 
-                progress = int((group_idx + 1) / total_groups * 100)
+                progress = int((group_idx + 1) / total_groups * 100) if total_groups > 0 else 100
                 self.progress_signal.emit(group_idx + 1, total_groups, 
                                          f"对比哈希值: 第 {group_idx + 1}/{total_groups} 组")
 
+            self._results = duplicates
+            self.result_signal.emit(duplicates)
             self.log_signal.emit(f"查找完成，发现 {len(duplicates)} 组重复文件")
             self.finished_signal.emit(True, f"重复文件查找完成")
         except Exception as e:
@@ -362,10 +418,20 @@ class FileDeleterWorker(BaseWorker):
                             os.remove(file_path)
                             self.log_signal.emit(f"已永久删除: {file_path}")
                         else:
-                            import send2trash
-                            send2trash.send2trash(file_path)
-                            self.log_signal.emit(f"已移至回收站: {file_path}")
+                            try:
+                                import send2trash
+                                send2trash.send2trash(file_path)
+                                self.log_signal.emit(f"已移至回收站: {file_path}")
+                            except ImportError:
+                                os.remove(file_path)
+                                self.log_signal.emit(f"send2trash未安装，已永久删除: {file_path}")
                         deleted_count += 1
+                except PermissionError as pe:
+                    errors.append(f"{file_path}: 权限被拒绝")
+                    self.error_signal.emit("Delete Error", f"权限被拒绝: {file_path}")
+                except OSError as oe:
+                    errors.append(f"{file_path}: {str(oe)}")
+                    self.error_signal.emit("Delete Error", f"系统错误: {file_path}, {str(oe)}")
                 except Exception as e:
                     errors.append(f"{file_path}: {str(e)}")
                     self.error_signal.emit("Delete Error", f"删除文件失败: {file_path}, 错误: {str(e)}")
@@ -379,6 +445,7 @@ class FileDeleterWorker(BaseWorker):
             else:
                 self.log_signal.emit(f"删除完成，共 {deleted_count} 个文件")
             
+            self.result_signal.emit({'deleted': deleted_count, 'errors': len(errors)})
             self.finished_signal.emit(True, f"文件删除完成")
         except Exception as e:
             self.error_signal.emit("Delete Error", str(e))

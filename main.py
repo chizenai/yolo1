@@ -264,6 +264,8 @@ class FileManagerApp(QMainWindow):
         organize_by_label = QLabel("整理方式:")
         self.organize_by_combo = QComboBox()
         self.organize_by_combo.addItems(["按文件扩展名", "按文件类型", "按修改日期"])
+        self.organize_by_combo.setMinimumWidth(150)
+        self.organize_by_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         organize_by_layout.addWidget(organize_by_label)
         organize_by_layout.addWidget(self.organize_by_combo)
         organize_by_layout.addStretch()
@@ -576,7 +578,7 @@ class FileManagerApp(QMainWindow):
         self.stop_button.setEnabled(False)
         self.current_worker = None
 
-    def _start_worker(self, worker, task_name):
+    def _start_worker(self, worker, task_name, result_handler=None):
         if self.current_worker and self.current_worker.isRunning():
             reply = QMessageBox.question(
                 self, "任务运行中",
@@ -592,6 +594,9 @@ class FileManagerApp(QMainWindow):
         self.current_worker.finished_signal.connect(self._on_task_finished)
         self.current_worker.error_signal.connect(self._handle_error)
         self.current_worker.log_signal.connect(self._append_log)
+        
+        if result_handler:
+            self.current_worker.result_signal.connect(result_handler)
 
         self.current_worker.start()
         self.progress_label.setText(f"当前任务: {task_name}")
@@ -717,7 +722,7 @@ class FileManagerApp(QMainWindow):
         organize_by = organize_by_map.get(self.organize_by_combo.currentIndex(), 'extension')
 
         worker = FileOrganizerWorker(source, target, organize_by, dry_run=True)
-        self._start_worker(worker, "预览文件整理")
+        self._start_worker(worker, "预览文件整理", self._on_organize_result)
 
     def _start_organize(self):
         source = self.source_path_edit.text().strip()
@@ -751,7 +756,26 @@ class FileManagerApp(QMainWindow):
         organize_by = organize_by_map.get(self.organize_by_combo.currentIndex(), 'extension')
 
         worker = FileOrganizerWorker(source, target, organize_by, dry_run=False)
-        self._start_worker(worker, "文件整理")
+        self._start_worker(worker, "文件整理", self._on_organize_result)
+
+    @pyqtSlot(object)
+    def _on_organize_result(self, results):
+        if not results:
+            return
+        
+        self.organize_result_table.setRowCount(0)
+        self.organize_result_table.setRowCount(len(results))
+        
+        for row, result in enumerate(results):
+            source = result.get('source', '')
+            target = result.get('target', '')
+            status = result.get('status', '')
+            
+            self.organize_result_table.setItem(row, 0, QTableWidgetItem(source))
+            self.organize_result_table.setItem(row, 1, QTableWidgetItem(target))
+            self.organize_result_table.setItem(row, 2, QTableWidgetItem(status))
+        
+        self._append_log(f"整理结果已显示，共 {len(results)} 个文件")
 
     def _browse_hash_file(self):
         files, _ = QFileDialog.getOpenFileNames(self, "选择文件")
@@ -803,10 +827,38 @@ class FileManagerApp(QMainWindow):
             calculate_md5=self.md5_check.isChecked(),
             calculate_sha256=self.sha256_check.isChecked()
         )
-        self._start_worker(worker, "哈希值计算")
+        self._start_worker(worker, "哈希值计算", self._on_hash_result)
 
     def _verify_hash(self):
         QMessageBox.information(self, "功能", "哈希校验功能开发中")
+
+    @pyqtSlot(object)
+    def _on_hash_result(self, results):
+        if not results:
+            return
+        
+        self.hash_result_table.setRowCount(0)
+        self.hash_result_table.setRowCount(len(results))
+        
+        for row, result in enumerate(results):
+            file_name = result.get('file_name', '')
+            file_size = result.get('file_size', 0)
+            hash_md5 = result.get('hash_md5', '') or ''
+            hash_sha256 = result.get('hash_sha256', '') or ''
+            
+            self.hash_result_table.setItem(row, 0, QTableWidgetItem(file_name))
+            self.hash_result_table.setItem(row, 1, QTableWidgetItem(self._format_size(file_size)))
+            self.hash_result_table.setItem(row, 2, QTableWidgetItem(hash_md5))
+            self.hash_result_table.setItem(row, 3, QTableWidgetItem(hash_sha256))
+        
+        self._append_log(f"哈希结果已显示，共 {len(results)} 个文件")
+
+    def _format_size(self, size):
+        for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+            if size < 1024.0:
+                return f"{size:.1f} {unit}"
+            size /= 1024.0
+        return f"{size:.1f} PB"
 
     def _copy_selected_hash(self):
         selected = self.hash_result_table.selectedItems()
@@ -899,7 +951,39 @@ class FileManagerApp(QMainWindow):
             return
 
         worker = DuplicateFinderWorker(files)
-        self._start_worker(worker, "查找重复文件")
+        self._start_worker(worker, "查找重复文件", self._on_duplicate_result)
+
+    @pyqtSlot(object)
+    def _on_duplicate_result(self, results):
+        if not results:
+            self.dup_stats_label.setText("找到 0 组重复文件，共 0 个文件")
+            return
+        
+        self.duplicate_result_table.setRowCount(0)
+        
+        total_files = 0
+        row = 0
+        for group_num, dup_group in enumerate(results, 1):
+            files = dup_group.get('files', [])
+            file_size = dup_group.get('file_size', 0)
+            
+            for file_path in files:
+                self.duplicate_result_table.insertRow(row)
+                
+                check_item = QTableWidgetItem()
+                check_item.setCheckState(Qt.CheckState.Unchecked)
+                self.duplicate_result_table.setItem(row, 0, check_item)
+                
+                self.duplicate_result_table.setItem(row, 1, QTableWidgetItem(str(group_num)))
+                self.duplicate_result_table.setItem(row, 2, QTableWidgetItem(Path(file_path).name))
+                self.duplicate_result_table.setItem(row, 3, QTableWidgetItem(self._format_size(file_size)))
+                self.duplicate_result_table.setItem(row, 4, QTableWidgetItem(file_path))
+                
+                row += 1
+                total_files += 1
+        
+        self.dup_stats_label.setText(f"找到 {len(results)} 组重复文件，共 {total_files} 个文件")
+        self._append_log(f"重复文件结果已显示，共 {len(results)} 组，{total_files} 个文件")
 
     def _select_duplicates_smart(self):
         if self.duplicate_result_table.rowCount() == 0:

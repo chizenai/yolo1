@@ -1,33 +1,41 @@
 import os
 from pathlib import Path
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 
 
 class MonitorHandler(FileSystemEventHandler):
-    def __init__(self, callback):
+    def __init__(self, callback, folder_path):
         super().__init__()
         self.callback = callback
+        self.folder_path = folder_path
+        self._last_modified = {}
 
     def on_created(self, event: FileSystemEvent):
         if not event.is_directory:
-            self.callback('created', event.src_path)
+            self.callback('created', event.src_path, '')
 
     def on_deleted(self, event: FileSystemEvent):
         if not event.is_directory:
-            self.callback('deleted', event.src_path)
+            self.callback('deleted', event.src_path, '')
 
     def on_modified(self, event: FileSystemEvent):
         if not event.is_directory:
-            self.callback('modified', event.src_path)
+            import time
+            current_time = time.time()
+            if event.src_path in self._last_modified:
+                if current_time - self._last_modified[event.src_path] < 0.5:
+                    return
+            self._last_modified[event.src_path] = current_time
+            self.callback('modified', event.src_path, '')
 
     def on_moved(self, event: FileSystemEvent):
         if not event.is_directory:
             self.callback('moved', event.dest_path, event.src_path)
 
 
-class FolderMonitor(QThread):
+class FolderMonitor(QObject):
     file_changed_signal = pyqtSignal(str, str, str)
     error_signal = pyqtSignal(str, str)
     log_signal = pyqtSignal(str)
@@ -35,7 +43,7 @@ class FolderMonitor(QThread):
     def __init__(self):
         super().__init__()
         self.observers = {}
-        self._is_running = True
+        self.handlers = {}
         self._monitored_folders = set()
 
     def add_folder(self, folder_path):
@@ -48,12 +56,13 @@ class FolderMonitor(QThread):
                 self.error_signal.emit("Monitor Error", f"文件夹不存在: {folder_path}")
                 return False
 
-            handler = MonitorHandler(self._on_file_event)
+            handler = MonitorHandler(self._on_file_event, folder_path)
             observer = Observer()
             observer.schedule(handler, folder_path, recursive=True)
             observer.start()
 
             self.observers[folder_path] = observer
+            self.handlers[folder_path] = handler
             self._monitored_folders.add(folder_path)
             self.log_signal.emit(f"开始监控文件夹: {folder_path}")
             return True
@@ -67,6 +76,8 @@ class FolderMonitor(QThread):
                 observer = self.observers.pop(folder_path)
                 observer.stop()
                 observer.join()
+                if folder_path in self.handlers:
+                    del self.handlers[folder_path]
                 self._monitored_folders.discard(folder_path)
                 self.log_signal.emit(f"停止监控文件夹: {folder_path}")
                 return True
@@ -81,8 +92,8 @@ class FolderMonitor(QThread):
                 observer.stop()
                 observer.join()
             self.observers.clear()
+            self.handlers.clear()
             self._monitored_folders.clear()
-            self._is_running = False
             self.log_signal.emit("已停止所有文件夹监控")
         except Exception as e:
             self.error_signal.emit("Monitor Error", f"停止监控失败: {str(e)}")
@@ -110,10 +121,8 @@ class FolderMonitor(QThread):
         except Exception as e:
             self.error_signal.emit("Monitor Event Error", f"处理文件事件失败: {str(e)}")
 
-    def run(self):
-        while self._is_running:
-            self.msleep(100)
+    def start(self):
+        pass
 
     def stop(self):
-        self._is_running = False
         self.stop_all()
