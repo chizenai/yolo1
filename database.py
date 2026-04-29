@@ -75,6 +75,78 @@ class DatabaseManager:
             ON file_info(file_size)
         ''')
 
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS tags (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                color TEXT DEFAULT '#3498db',
+                description TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS file_tags (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path TEXT NOT NULL,
+                tag_id INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+                UNIQUE(file_path, tag_id)
+            )
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_file_tags_file_path 
+            ON file_tags(file_path)
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_file_tags_tag_id 
+            ON file_tags(tag_id)
+        ''')
+
+        cursor.execute('''
+            INSERT OR IGNORE INTO tags (name, color, description) VALUES 
+            ('重要', '#e74c3c', '标记为重要的文件'),
+            ('待处理', '#f39c12', '需要处理的文件'),
+            ('已备份', '#27ae60', '已经备份的文件'),
+            ('常用', '#3498db', '经常使用的文件'),
+            ('临时', '#95a5a6', '临时文件')
+        ''')
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS quick_access (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                access_count INTEGER DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS access_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                accessed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_quick_access_path 
+            ON quick_access(path)
+        ''')
+
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_access_history_accessed_at 
+            ON access_history(accessed_at)
+        ''')
+
         conn.commit()
         conn.close()
 
@@ -256,6 +328,258 @@ class DatabaseManager:
             cursor.execute("DELETE FROM file_info")
             cursor.execute("DELETE FROM file_operations")
             cursor.execute("DELETE FROM error_logs")
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def add_tag(self, name, color='#3498db', description=''):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR IGNORE INTO tags (name, color, description)
+                VALUES (?, ?, ?)
+            ''', (name, color, description))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def get_all_tags(self):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT id, name, color, description, created_at
+            FROM tags
+            ORDER BY name
+        ''')
+        tags = cursor.fetchall()
+        conn.close()
+        return tags
+
+    def get_tag_by_id(self, tag_id):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT id, name, color, description, created_at
+            FROM tags
+            WHERE id = ?
+        ''', (tag_id,))
+        tag = cursor.fetchone()
+        conn.close()
+        return tag
+
+    def delete_tag(self, tag_id):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM tags WHERE id = ?', (tag_id,))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def update_tag_name(self, tag_id, new_name):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE tags SET name = ? WHERE id = ?
+            ''', (new_name, tag_id))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def add_tag_to_file(self, file_path, tag_id):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR IGNORE INTO file_tags (file_path, tag_id)
+                VALUES (?, ?)
+            ''', (file_path, tag_id))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def remove_tag_from_file(self, file_path, tag_id):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                DELETE FROM file_tags 
+                WHERE file_path = ? AND tag_id = ?
+            ''', (file_path, tag_id))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def get_file_tags(self, file_path):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT t.id, t.name, t.color, t.description
+            FROM tags t
+            JOIN file_tags ft ON t.id = ft.tag_id
+            WHERE ft.file_path = ?
+            ORDER BY t.name
+        ''', (file_path,))
+        tags = cursor.fetchall()
+        conn.close()
+        return tags
+
+    def get_files_by_tag(self, tag_id):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT ft.file_path, ft.created_at
+            FROM file_tags ft
+            WHERE ft.tag_id = ?
+            ORDER BY ft.created_at DESC
+        ''', (tag_id,))
+        files = cursor.fetchall()
+        conn.close()
+        return files
+
+    def search_files_by_tags(self, tag_ids, match_all=False):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        if match_all:
+            placeholders = ','.join(['?' for _ in tag_ids])
+            cursor.execute(f'''
+                SELECT ft.file_path, GROUP_CONCAT(t.name, ', ') as tags
+                FROM file_tags ft
+                JOIN tags t ON ft.tag_id = t.id
+                WHERE ft.tag_id IN ({placeholders})
+                GROUP BY ft.file_path
+                HAVING COUNT(DISTINCT ft.tag_id) = ?
+                ORDER BY ft.created_at DESC
+            ''', tag_ids + [len(tag_ids)])
+        else:
+            placeholders = ','.join(['?' for _ in tag_ids])
+            cursor.execute(f'''
+                SELECT DISTINCT ft.file_path, GROUP_CONCAT(t.name, ', ') as tags
+                FROM file_tags ft
+                JOIN tags t ON ft.tag_id = t.id
+                WHERE ft.tag_id IN ({placeholders})
+                GROUP BY ft.file_path
+                ORDER BY ft.created_at DESC
+            ''', tag_ids)
+        
+        files = cursor.fetchall()
+        conn.close()
+        return files
+
+    def get_file_count_by_tag(self):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT t.id, t.name, t.color, COUNT(ft.id) as file_count
+            FROM tags t
+            LEFT JOIN file_tags ft ON t.id = ft.tag_id
+            GROUP BY t.id, t.name, t.color
+            ORDER BY file_count DESC
+        ''')
+        stats = cursor.fetchall()
+        conn.close()
+        return stats
+
+    def add_to_quick_access(self, path, name, item_type='folder'):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR IGNORE INTO quick_access (path, name, type, access_count)
+                VALUES (?, ?, ?, 1)
+            ''', (path, name, item_type))
+            cursor.execute('''
+                UPDATE quick_access 
+                SET access_count = access_count + 1, last_accessed = CURRENT_TIMESTAMP
+                WHERE path = ?
+            ''', (path,))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def get_quick_access(self, limit=20):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT id, path, name, type, access_count, last_accessed
+            FROM quick_access
+            ORDER BY access_count DESC, last_accessed DESC
+            LIMIT ?
+        ''', (limit,))
+        items = cursor.fetchall()
+        conn.close()
+        return items
+
+    def remove_from_quick_access(self, path):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM quick_access WHERE path = ?', (path,))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def add_to_history(self, path, name, item_type='folder'):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO access_history (path, name, type)
+                VALUES (?, ?, ?)
+            ''', (path, name, item_type))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            self.log_error("Database", str(e))
+            return False
+
+    def get_access_history(self, limit=50):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT DISTINCT path, name, type, MAX(accessed_at) as last_accessed
+            FROM access_history
+            GROUP BY path, name, type
+            ORDER BY last_accessed DESC
+            LIMIT ?
+        ''', (limit,))
+        items = cursor.fetchall()
+        conn.close()
+        return items
+
+    def clear_access_history(self):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM access_history')
             conn.commit()
             conn.close()
             return True

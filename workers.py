@@ -450,3 +450,364 @@ class FileDeleterWorker(BaseWorker):
         except Exception as e:
             self.error_signal.emit("Delete Error", str(e))
             self.finished_signal.emit(False, f"文件删除失败: {str(e)}")
+
+
+import re
+from fnmatch import fnmatch
+
+
+class FileSearchWorker(BaseWorker):
+    def __init__(self, search_path, search_pattern, extensions=None, 
+                 min_size=None, max_size=None, start_date=None, end_date=None,
+                 use_regex=False, recursive=True, case_sensitive=False):
+        super().__init__()
+        self.search_path = search_path
+        self.search_pattern = search_pattern
+        self.extensions = extensions or []
+        self.min_size = min_size
+        self.max_size = max_size
+        self.start_date = start_date
+        self.end_date = end_date
+        self.use_regex = use_regex
+        self.recursive = recursive
+        self.case_sensitive = case_sensitive
+        self._results = []
+
+    def run(self):
+        try:
+            self.log_signal.emit(f"开始搜索: {self.search_path}")
+            
+            files = []
+            if self.recursive:
+                for root, dirs, filenames in os.walk(self.search_path):
+                    for filename in filenames:
+                        if not self._is_running:
+                            self.finished_signal.emit(False, "搜索已取消")
+                            return
+                        files.append(os.path.join(root, filename))
+            else:
+                files = [os.path.join(self.search_path, f) 
+                        for f in os.listdir(self.search_path) 
+                        if os.path.isfile(os.path.join(self.search_path, f))]
+
+            total_files = len(files)
+            self.log_signal.emit(f"共发现 {total_files} 个文件待检查")
+
+            matches = []
+            for index, file_path in enumerate(files):
+                if not self._is_running:
+                    self.finished_signal.emit(False, "搜索已取消")
+                    return
+                
+                while self._is_paused and self._is_running:
+                    self.msleep(100)
+
+                if self._matches_criteria(file_path):
+                    file_info = self.get_file_info(file_path)
+                    if file_info:
+                        matches.append(file_info)
+
+                progress = int((index + 1) / total_files * 100)
+                self.progress_signal.emit(index + 1, total_files, 
+                                         f"搜索中: {Path(file_path).name[:40]}...")
+
+            self._results = matches
+            self.result_signal.emit(matches)
+            self.log_signal.emit(f"搜索完成，共找到 {len(matches)} 个匹配文件")
+            self.finished_signal.emit(True, f"文件搜索完成")
+        except Exception as e:
+            self.error_signal.emit("Search Error", str(e))
+            self.finished_signal.emit(False, f"文件搜索失败: {str(e)}")
+
+    def _matches_criteria(self, file_path):
+        try:
+            filename = Path(file_path).name
+            
+            if self.search_pattern:
+                if self.use_regex:
+                    flags = 0 if self.case_sensitive else re.IGNORECASE
+                    try:
+                        if not re.search(self.search_pattern, filename, flags):
+                            return False
+                    except re.error:
+                        return False
+                else:
+                    if self.case_sensitive:
+                        if not fnmatch(filename, self.search_pattern):
+                            return False
+                    else:
+                        if not fnmatch(filename.lower(), self.search_pattern.lower()):
+                            return False
+
+            if self.extensions:
+                file_ext = Path(file_path).suffix.lower().lstrip('.')
+                ext_matched = False
+                for ext in self.extensions:
+                    ext = ext.lower().lstrip('.')
+                    if file_ext == ext:
+                        ext_matched = True
+                        break
+                if not ext_matched:
+                    return False
+
+            stat = os.stat(file_path)
+            file_size = stat.st_size
+
+            if self.min_size is not None and file_size < self.min_size:
+                return False
+            if self.max_size is not None and file_size > self.max_size:
+                return False
+
+            if self.start_date or self.end_date:
+                modified_time = datetime.fromtimestamp(stat.st_mtime)
+                
+                if self.start_date and modified_time < self.start_date:
+                    return False
+                if self.end_date and modified_time > self.end_date:
+                    return False
+
+            return True
+        except:
+            return False
+
+
+class FileRenamerWorker(BaseWorker):
+    def __init__(self, files, rename_mode, prefix="", suffix="", 
+                 find_text="", replace_text="", 
+                 start_number=1, number_format="%03d", number_position="end"):
+        super().__init__()
+        self.files = files
+        self.rename_mode = rename_mode
+        self.prefix = prefix
+        self.suffix = suffix
+        self.find_text = find_text
+        self.replace_text = replace_text
+        self.start_number = start_number
+        self.number_format = number_format
+        self.number_position = number_position
+        self._results = []
+
+    def run(self):
+        try:
+            total_files = len(self.files)
+            self.log_signal.emit(f"开始重命名 {total_files} 个文件")
+
+            results = []
+            current_number = self.start_number
+
+            for index, file_path in enumerate(self.files):
+                if not self._is_running:
+                    self.finished_signal.emit(False, "重命名已取消")
+                    return
+                
+                while self._is_paused and self._is_running:
+                    self.msleep(100)
+
+                try:
+                    dir_path = os.path.dirname(file_path)
+                    old_name = Path(file_path).name
+                    base_name, ext = os.path.splitext(old_name)
+                    
+                    new_base = base_name
+                    
+                    if self.rename_mode == 'prefix':
+                        new_base = self.prefix + base_name
+                    elif self.rename_mode == 'suffix':
+                        new_base = base_name + self.suffix
+                    elif self.rename_mode == 'replace':
+                        new_base = base_name.replace(self.find_text, self.replace_text)
+                    elif self.rename_mode == 'number':
+                        number_str = self.number_format % current_number
+                        if self.number_position == 'start':
+                            new_base = number_str + base_name
+                        else:
+                            new_base = base_name + number_str
+                        current_number += 1
+                    elif self.rename_mode == 'prefix_number':
+                        number_str = self.number_format % current_number
+                        new_base = self.prefix + number_str
+                        current_number += 1
+                    elif self.rename_mode == 'suffix_number':
+                        number_str = self.number_format % current_number
+                        new_base = base_name + self.suffix + number_str
+                        current_number += 1
+                    
+                    new_name = new_base + ext
+                    new_path = os.path.join(dir_path, new_name)
+                    
+                    status = "成功"
+                    actual_new_path = new_path
+                    
+                    if os.path.exists(new_path) and new_path != file_path:
+                        counter = 1
+                        while os.path.exists(actual_new_path):
+                            temp_base, temp_ext = os.path.splitext(new_name)
+                            actual_new_path = os.path.join(dir_path, f"{temp_base}_{counter}{temp_ext}")
+                            counter += 1
+                        status = f"重名已重命名为: {Path(actual_new_path).name}"
+                    
+                    if file_path != actual_new_path:
+                        os.rename(file_path, actual_new_path)
+                        self.log_signal.emit(f"已重命名: {old_name} -> {Path(actual_new_path).name}")
+                    else:
+                        status = "无需修改"
+                    
+                    results.append({
+                        'old_path': file_path,
+                        'old_name': old_name,
+                        'new_path': actual_new_path,
+                        'new_name': Path(actual_new_path).name,
+                        'status': status
+                    })
+
+                except PermissionError as pe:
+                    status = f"权限被拒绝: {str(pe)}"
+                    results.append({
+                        'old_path': file_path,
+                        'old_name': old_name,
+                        'new_path': file_path,
+                        'new_name': old_name,
+                        'status': status
+                    })
+                    self.error_signal.emit("Rename Error", f"权限被拒绝: {file_path}")
+                except OSError as oe:
+                    status = f"系统错误: {str(oe)}"
+                    results.append({
+                        'old_path': file_path,
+                        'old_name': old_name,
+                        'new_path': file_path,
+                        'new_name': old_name,
+                        'status': status
+                    })
+                    self.error_signal.emit("Rename Error", f"系统错误: {file_path}, {str(oe)}")
+                except Exception as e:
+                    status = f"错误: {str(e)}"
+                    results.append({
+                        'old_path': file_path,
+                        'old_name': old_name,
+                        'new_path': file_path,
+                        'new_name': old_name,
+                        'status': status
+                    })
+                    self.error_signal.emit("Rename Error", f"重命名失败: {file_path}, 错误: {str(e)}")
+
+                progress = int((index + 1) / total_files * 100)
+                self.progress_signal.emit(index + 1, total_files, 
+                                         f"重命名中: {old_name[:40]}...")
+
+            self._results = results
+            self.result_signal.emit(results)
+            self.log_signal.emit(f"重命名完成，共处理 {len(results)} 个文件")
+            self.finished_signal.emit(True, f"文件重命名完成")
+        except Exception as e:
+            self.error_signal.emit("Rename Error", str(e))
+            self.finished_signal.emit(False, f"文件重命名失败: {str(e)}")
+
+
+class DiskAnalyzerWorker(BaseWorker):
+    def __init__(self, root_path, analyze_type='all'):
+        super().__init__()
+        self.root_path = root_path
+        self.analyze_type = analyze_type
+        self._results = {}
+
+    def run(self):
+        try:
+            total_files = 0
+            total_size = 0
+            folder_sizes = {}
+            file_types = {}
+            large_files = []
+            files_by_date = []
+
+            self.log_signal.emit(f"开始分析磁盘空间: {self.root_path}")
+
+            for root, dirs, filenames in os.walk(self.root_path):
+                if not self._is_running:
+                    self.finished_signal.emit(False, "分析已取消")
+                    return
+                
+                while self._is_paused and self._is_running:
+                    self.msleep(100)
+
+                folder_size = 0
+                for filename in filenames:
+                    try:
+                        file_path = os.path.join(root, filename)
+                        stat = os.stat(file_path)
+                        file_size = stat.st_size
+                        modified_time = datetime.fromtimestamp(stat.st_mtime)
+                        
+                        folder_size += file_size
+                        total_size += file_size
+                        total_files += 1
+
+                        ext = Path(filename).suffix.lower().lstrip('.')
+                        if ext in file_types:
+                            file_types[ext]['count'] += 1
+                            file_types[ext]['size'] += file_size
+                        else:
+                            file_types[ext] = {'count': 1, 'size': file_size}
+
+                        large_files.append({
+                            'path': file_path,
+                            'name': filename,
+                            'size': file_size,
+                            'modified': modified_time
+                        })
+
+                        files_by_date.append({
+                            'path': file_path,
+                            'name': filename,
+                            'size': file_size,
+                            'modified': modified_time
+                        })
+
+                    except (PermissionError, OSError):
+                        continue
+
+                folder_sizes[root] = {
+                    'size': folder_size,
+                    'file_count': len(filenames),
+                    'subdir_count': len(dirs)
+                }
+
+                total_progress = int(total_files / 100) if total_files > 100 else 1
+                self.progress_signal.emit(total_files, total_files, f"分析中: {root[:50]}...")
+
+            large_files.sort(key=lambda x: x['size'], reverse=True)
+            
+            file_types_list = []
+            for ext, data in file_types.items():
+                file_types_list.append({
+                    'extension': ext,
+                    'count': data['count'],
+                    'size': data['size']
+                })
+            file_types_list.sort(key=lambda x: x['size'], reverse=True)
+
+            files_by_date.sort(key=lambda x: x['modified'], reverse=True)
+
+            self._results = {
+                'total_files': total_files,
+                'total_size': total_size,
+                'folder_sizes': folder_sizes,
+                'file_types': file_types_list,
+                'large_files': large_files[:100],
+                'files_by_date': files_by_date[:100]
+            }
+
+            self.result_signal.emit(self._results)
+            self.log_signal.emit(f"分析完成: 共 {total_files} 个文件，总大小 {self._format_size(total_size)}")
+            self.finished_signal.emit(True, "磁盘空间分析完成")
+
+        except Exception as e:
+            self.error_signal.emit("Disk Analyze Error", str(e))
+            self.finished_signal.emit(False, f"磁盘空间分析失败: {str(e)}")
+
+    def _format_size(self, size):
+        for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+            if size < 1024.0:
+                return f"{size:.1f} {unit}"
+            size /= 1024.0
+        return f"{size:.1f} PB"
