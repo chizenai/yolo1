@@ -2124,57 +2124,68 @@ class FileManagerApp(QMainWindow):
 
     @pyqtSlot(object)
     def _on_search_result(self, results):
-        if not results:
-            self.search_stats_label.setText("找到 0 个文件")
-            return
-        
-        self.search_result_table.setRowCount(0)
-        self.search_result_table.setRowCount(len(results))
-        
-        search_pattern = self.search_pattern_edit.text().strip()
-        
-        for row, result in enumerate(results):
-            file_name = result.get('file_name', '')
-            file_size = result.get('file_size', 0)
-            file_extension = result.get('file_extension', '')
-            file_path = result.get('file_path', '')
-            modified_at = result.get('modified_at', '')
+        try:
+            if not results:
+                self.search_stats_label.setText("找到 0 个文件")
+                self.search_result_table.setRowCount(0)
+                self.search_button.setEnabled(True)
+                self.stop_search_button.setEnabled(False)
+                return
             
-            name_item = QTableWidgetItem(file_name)
-            self._highlight_item(name_item, file_name, search_pattern)
-            self.search_result_table.setItem(row, 0, name_item)
+            self.search_result_table.setRowCount(0)
+            self.search_result_table.setRowCount(len(results))
             
-            size_item = QTableWidgetItem(self._format_size(file_size))
-            size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            size_item.setData(Qt.ItemDataRole.UserRole, file_size)
-            self.search_result_table.setItem(row, 1, size_item)
+            search_pattern = self.search_pattern_edit.text().strip()
             
-            ext_item = QTableWidgetItem(file_extension.lstrip('.'))
-            self.search_result_table.setItem(row, 2, ext_item)
+            for row, result in enumerate(results):
+                try:
+                    file_name = result.get('file_name', '')
+                    file_size = result.get('file_size', 0)
+                    file_extension = result.get('file_extension', '')
+                    file_path = result.get('file_path', '')
+                    modified_at = result.get('modified_at', '')
+                    
+                    name_item = QTableWidgetItem(file_name)
+                    self._highlight_item(name_item, file_name, search_pattern)
+                    self.search_result_table.setItem(row, 0, name_item)
+                    
+                    size_item = QTableWidgetItem(self._format_size(file_size))
+                    size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    size_item.setData(Qt.ItemDataRole.UserRole, file_size)
+                    self.search_result_table.setItem(row, 1, size_item)
+                    
+                    ext_item = QTableWidgetItem(file_extension.lstrip('.'))
+                    self.search_result_table.setItem(row, 2, ext_item)
+                    
+                    try:
+                        if modified_at:
+                            if isinstance(modified_at, str):
+                                dt = datetime.fromisoformat(modified_at)
+                            else:
+                                dt = modified_at
+                            date_str = dt.strftime("%Y-%m-%d %H:%M")
+                        else:
+                            date_str = ""
+                    except:
+                        date_str = ""
+                    date_item = QTableWidgetItem(date_str)
+                    self.search_result_table.setItem(row, 3, date_item)
+                    
+                    path_item = QTableWidgetItem(file_path)
+                    self._highlight_item(path_item, file_path, search_pattern)
+                    self.search_result_table.setItem(row, 4, path_item)
+                except Exception as e:
+                    self._append_log(f"处理搜索结果行 {row} 时出错: {str(e)}")
             
-            try:
-                if modified_at:
-                    if isinstance(modified_at, str):
-                        dt = datetime.fromisoformat(modified_at)
-                    else:
-                        dt = modified_at
-                    date_str = dt.strftime("%Y-%m-%d %H:%M")
-                else:
-                    date_str = ""
-            except:
-                date_str = ""
-            date_item = QTableWidgetItem(date_str)
-            self.search_result_table.setItem(row, 3, date_item)
+            self.search_stats_label.setText(f"找到 {len(results)} 个文件")
+            self._append_log(f"搜索完成，共找到 {len(results)} 个文件")
             
-            path_item = QTableWidgetItem(file_path)
-            self._highlight_item(path_item, file_path, search_pattern)
-            self.search_result_table.setItem(row, 4, path_item)
-        
-        self.search_stats_label.setText(f"找到 {len(results)} 个文件")
-        self._append_log(f"搜索完成，共找到 {len(results)} 个文件")
-        
-        self.search_button.setEnabled(True)
-        self.stop_search_button.setEnabled(False)
+        except Exception as e:
+            self._append_log(f"显示搜索结果时出错: {str(e)}")
+            QMessageBox.warning(self, "错误", f"显示搜索结果时出错: {str(e)}")
+        finally:
+            self.search_button.setEnabled(True)
+            self.stop_search_button.setEnabled(False)
 
     def _highlight_item(self, item, text, pattern):
         if not pattern or not text:
@@ -2560,6 +2571,9 @@ class FileManagerApp(QMainWindow):
                            'conf', 'bat', 'sh', 'ps1', 'reg', 'csv'}
         return ext in text_extensions
 
+    def _is_pdf_file(self, ext):
+        return ext.lower().lstrip('.') == 'pdf'
+
     def _on_preview_select_mode_changed(self, index):
         if index == 0:
             self.preview_path_edit.setPlaceholderText("点击浏览选择文件")
@@ -2639,6 +2653,8 @@ class FileManagerApp(QMainWindow):
             self._preview_image(file_path)
         elif self._is_text_file(ext):
             self._preview_text(file_path)
+        elif self._is_pdf_file(ext):
+            self._preview_pdf(file_path)
         else:
             self._preview_unsupported(file_path)
 
@@ -2716,6 +2732,26 @@ class FileManagerApp(QMainWindow):
             self._append_log(f"文本预览失败: {str(e)}")
             self._preview_unsupported(file_path)
 
+    def _preview_pdf(self, file_path):
+        try:
+            file_size = os.path.getsize(file_path)
+            filename = Path(file_path).name
+            
+            pdf_info = f"PDF文件信息\n\n"
+            pdf_info += f"文件名: {filename}\n"
+            pdf_info += f"文件大小: {self._format_size(file_size)}\n\n"
+            pdf_info += f"PDF文件预览需要额外的库支持。\n\n"
+            pdf_info += f"您可以:\n"
+            pdf_info += f"- 点击下方\"打开文件\"按钮用默认PDF阅读器打开\n"
+            pdf_info += f"- 或者安装 PyMuPDF (pip install pymupdf) 库来支持预览\n"
+            
+            self.preview_unsupported_label.setText(pdf_info)
+            self.preview_stack.setCurrentWidget(self.preview_unsupported_label)
+            self._append_log(f"PDF文件: {filename}")
+        except Exception as e:
+            self._append_log(f"PDF预览失败: {str(e)}")
+            self._preview_unsupported(file_path)
+
     def _preview_unsupported(self, file_path):
         ext = Path(file_path).suffix.lower()
         self.preview_unsupported_label.setText(
@@ -2723,7 +2759,8 @@ class FileManagerApp(QMainWindow):
             f"文件类型: {ext or '无扩展名'}\n\n"
             f"支持的类型:\n"
             f"- 图片: JPG, PNG, GIF, BMP, WEBP, ICO\n"
-            f"- 文本: TXT, PY, JS, HTML, CSS, JSON, XML, MD 等\n\n"
+            f"- 文本: TXT, PY, JS, HTML, CSS, JSON, XML, MD 等\n"
+            f"- PDF: 需要安装 PyMuPDF 库\n\n"
             f"您可以点击下方按钮直接打开文件"
         )
         self.preview_stack.setCurrentWidget(self.preview_unsupported_label)
