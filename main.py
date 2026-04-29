@@ -1468,7 +1468,10 @@ class FileManagerApp(QMainWindow):
         
         if result_handler:
             self.current_worker.result_signal.connect(result_handler)
+            self._append_log(f"已连接 result_signal 到 {result_handler.__name__}")
 
+        self.progress_bar.setValue(0)
+        self.progress_details_label.setText("")
         self.current_worker.start()
         self.progress_label.setText(f"当前任务: {task_name}")
         self.start_button.setEnabled(False)
@@ -2124,6 +2127,7 @@ class FileManagerApp(QMainWindow):
 
     @pyqtSlot(object)
     def _on_search_result(self, results):
+        self._append_log(f"_on_search_result 被调用，结果数量: {len(results) if results else 0}")
         try:
             if not results:
                 self.search_stats_label.setText("找到 0 个文件")
@@ -2132,6 +2136,7 @@ class FileManagerApp(QMainWindow):
                 self.stop_search_button.setEnabled(False)
                 return
             
+            self._append_log(f"准备填充表格，行数: {len(results)}")
             self.search_result_table.setRowCount(0)
             self.search_result_table.setRowCount(len(results))
             
@@ -2192,21 +2197,27 @@ class FileManagerApp(QMainWindow):
             return
         
         try:
-            if self.use_regex_check.isChecked():
+            if self.use_regex_check and self.use_regex_check.isChecked():
                 import re
-                flags = 0 if self.case_sensitive_check.isChecked() else re.IGNORECASE
-                matches = list(re.finditer(pattern, text, flags))
+                flags = 0 if (self.case_sensitive_check and self.case_sensitive_check.isChecked()) else re.IGNORECASE
+                try:
+                    matches = list(re.finditer(pattern, text, flags))
+                except re.error:
+                    return
             else:
                 from fnmatch import translate
                 import re
-                regex_pattern = translate(pattern).replace(r'\Z', '')
-                flags = 0 if self.case_sensitive_check.isChecked() else re.IGNORECASE
-                matches = list(re.finditer(regex_pattern, text, flags))
+                try:
+                    regex_pattern = translate(pattern).replace(r'\Z', '')
+                    flags = 0 if (self.case_sensitive_check and self.case_sensitive_check.isChecked()) else re.IGNORECASE
+                    matches = list(re.finditer(regex_pattern, text, flags))
+                except:
+                    return
             
             if matches:
                 item.setForeground(QBrush(QColor(255, 0, 0)))
-        except:
-            pass
+        except Exception as e:
+            self._append_log(f"高亮显示错误: {str(e)}")
 
     def _clear_search_results(self):
         self.search_result_table.setRowCount(0)
@@ -2480,6 +2491,12 @@ class FileManagerApp(QMainWindow):
             return
 
         settings = self._get_rename_settings()
+        
+        self._append_log(f"重命名设置: mode={settings['rename_mode']}, 文件数={len(files)}")
+        
+        if not settings['rename_mode']:
+            QMessageBox.warning(self, "警告", "请选择重命名模式")
+            return
 
         reply = QMessageBox.question(
             self, "确认重命名",
@@ -2514,16 +2531,24 @@ class FileManagerApp(QMainWindow):
 
     @pyqtSlot(object)
     def _on_rename_result(self, results):
+        self._append_log(f"_on_rename_result 被调用，结果数量: {len(results) if results else 0}")
+        
         if not results:
+            self.rename_start_button.setEnabled(True)
+            self.rename_stop_button.setEnabled(False)
             return
         
         self.rename_preview_table.setRowCount(0)
         self.rename_preview_table.setRowCount(len(results))
         
+        success_count = 0
         for row, result in enumerate(results):
             old_name = result.get('old_name', '')
             new_name = result.get('new_name', '')
             status = result.get('status', '')
+            
+            if status == "成功" or status == "无需修改":
+                success_count += 1
 
             self.rename_preview_table.setItem(row, 0, QTableWidgetItem(old_name))
             
@@ -2535,6 +2560,8 @@ class FileManagerApp(QMainWindow):
             self.rename_preview_table.setItem(row, 1, new_name_item)
             
             self.rename_preview_table.setItem(row, 2, QTableWidgetItem(status))
+        
+        self._append_log(f"重命名完成: 成功 {success_count}/{len(results)} 个文件")
 
         self._append_log(f"重命名完成，共处理 {len(results)} 个文件")
         
