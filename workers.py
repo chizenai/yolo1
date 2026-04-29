@@ -772,8 +772,7 @@ class DiskAnalyzerWorker(BaseWorker):
                     'subdir_count': len(dirs)
                 }
 
-                total_progress = int(total_files / 100) if total_files > 100 else 1
-                self.progress_signal.emit(total_files, total_files, f"分析中: {root[:50]}...")
+                self.progress_signal.emit(total_files, 10000, f"分析中: {root[:50]}...")
 
             large_files.sort(key=lambda x: x['size'], reverse=True)
             
